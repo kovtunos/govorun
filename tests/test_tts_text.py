@@ -2,6 +2,7 @@ import pytest
 
 from xml.etree import ElementTree as ET
 
+from govorun.segmentation import segment, spoken_sentence
 from govorun.tts import _speech_inputs
 
 
@@ -21,6 +22,46 @@ def speech_events(text):
             if child.tail:
                 events.append(child.tail)
     return events
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ("В XVII веке.", "В семнадцатом веке."),
+    ("С конца XVII века.", "С конца семнадцатого века."),
+    ("К XVII веку.", "К семнадцатому веку."),
+    ("Между II и III веком.", "Между II и третьим веком."),
+    ("Наступил XXI век.", "Наступил двадцать первый век."),
+    ("В XL веке до н. э.", "В сороковом веке до н. э."),
+    ("В CIII веке.", "В сто третьем веке."),
+])
+def test_century_case_at_synthesis_input(source, expected):
+    assert speech_events(source) == [expected]
+
+
+def test_ambiguous_or_malformed_centuries_are_not_repaired():
+    source = "XII1 века, IIX века, xii века, MIX42 века, XVII глава, XIV в., XVII вековой, XVII век+ами."
+    assert speech_events(source) == [source]
+
+
+@pytest.mark.parametrize("source", [
+    "При Николае II век пара подходил к концу.",
+    "Память о Петре I век+ами сохранялась.",
+])
+def test_regnal_numbers_do_not_become_centuries(source):
+    assert speech_events(source) == [source]
+
+
+def test_century_expansion_keeps_sentence_offsets_and_stress_overrides():
+    source = "Предисловие. В XVII веке стоял замок."
+    sentence = segment(source, dictionary={"веке": "в+еке", "замок": "з+амок"})[1]
+    assert speech_events(spoken_sentence(sentence)) == ["В семнадцатом в+еке стоял з+амок."]
+    assert source[sentence["start"]:sentence["end"]] == sentence["text"] == "В XVII веке стоял замок."
+
+
+def test_century_expands_before_model_chunks_are_sized():
+    prefix = "Слово " * 82
+    chunks = speech_events(prefix + "в XVII веке.")
+    assert " ".join(chunks) == prefix + "в семнадцатом веке."
+    assert all(len(chunk) <= 500 for chunk in chunks)
 
 
 def test_typographic_dashes_and_separate_hyphen_create_pauses():

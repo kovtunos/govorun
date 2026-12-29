@@ -53,6 +53,70 @@ def test_article_revision_position_and_deletion(client):
     assert client.get("/api/bootstrap").json()["settings"]["last_article_id"] is None
 
 
+def test_cleanup_restores_latest_snapshot_and_guards_later_edits(client):
+    original = "Первое[12].\nВторое."
+    article = client.post("/api/articles", json={"text": original}).json()
+    path = f"/api/articles/{article['id']}"
+    cleanup = path + "/cleanup"
+    cleaned = client.post(cleanup, json={"revision": article["revision"]})
+    assert cleaned.status_code == 200
+    current = cleaned.json()
+    assert current["text"] == "Первое.\nВторое."
+    assert current["cleanup_at"]
+    snapshot = current["cleanup_revision"]
+    assert snapshot
+    assert client.post(cleanup, json={"revision": current["revision"]}).json() == current
+    assert client.get(path).json()["cleanup_revision"] == snapshot
+    changes = client.get(cleanup + "/changes").json()["changes"]
+    assert changes == [{"before": "Первое", "removed": "[12]", "after": "."}]
+    edited = client.patch(path, json={"revision": current["revision"], "text": "Ручная правка."}).json()
+    assert client.get(cleanup + "/changes").json()["changes"] == changes
+    undo = {"snapshot": snapshot, "revision": edited["revision"]}
+    assert client.post(cleanup + "/undo", json=undo).status_code == 412
+    assert client.post(cleanup + "/undo", json={**undo, "revision": current["revision"], "confirm": True}).status_code == 409
+    assert client.post(cleanup + "/undo", json={**undo, "snapshot": "obsolete", "confirm": True}).status_code == 409
+    assert client.get(path).json()["text"] == "Ручная правка."
+    restored = client.post(cleanup + "/undo", json={**undo, "confirm": True}).json()
+    assert restored["text"] == original and restored["cleanup_revision"] is None
+
+
+def test_repeated_cleanup_of_quoted_notes_keeps_pasted_revision(client):
+    original = "Вступление[1].\n\n> Примечания:\n> 1. Пояснение"
+    article = client.post("/api/articles", json={"text": original}).json()
+    path = f"/api/articles/{article['id']}/cleanup"
+    first = client.post(path, json={"revision": article["revision"]}).json()
+    assert first["text"].strip() == "Вступление."
+    assert client.post(path, json={"revision": first["revision"]}).json() == first
+    restored = client.post(path + "/undo", json={"revision": first["revision"], "snapshot": first["cleanup_revision"]})
+    assert restored.json()["text"] == original
+
+
+def test_cleanup_revision_survives_restart_but_not_article_deletion(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://localhost") as first:
+        article = first.post("/api/articles", json={"text": "До[1]."}).json()
+        path = f"/api/articles/{article['id']}"
+        assert first.post(path + "/cleanup", json={"revision": article["revision"]}).json()["text"] == "До."
+    with TestClient(create_app(tmp_path), base_url="http://localhost") as second:
+        assert second.get(path).json()["cleanup_revision"]
+        assert second.delete(path).status_code == 204
+        assert second.get(path + "/cleanup/changes").status_code == 404
+
+
+def test_new_cleanup_replaces_snapshot_and_title_does_not_require_confirmation(client):
+    article = client.post("/api/articles", json={"text": "Слово[1]."}).json()
+    path = f"/api/articles/{article['id']}"
+    cleanup = path + "/cleanup"
+    first = client.post(cleanup, json={"revision": article["revision"]}).json()
+    second_source = "Слово. Ещё[2]."
+    edited = client.patch(path, json={"revision": first["revision"], "text": second_source}).json()
+    second = client.post(cleanup, json={"revision": edited["revision"]}).json()
+    renamed = client.patch(path, json={"revision": second["revision"], "title": "Название"}).json()
+    assert second["cleanup_revision"] != first["cleanup_revision"]
+    restored = client.post(cleanup + "/undo", json={"revision": renamed["revision"], "snapshot": second["cleanup_revision"]}).json()
+    assert restored["text"] == second_source and restored["title"] == "Название"
+    assert client.get(cleanup + "/changes").status_code == 404
+
+
 def test_dictionary_and_occurrence_api(client):
     article = client.post("/api/articles", json={"text": "Замок закрыт. Замок открыт."}).json()
     article_id = article["id"]

@@ -10,6 +10,8 @@ import threading
 import textwrap
 import wave
 
+from .centuries import expand_centuries
+
 VOICES = [
     {"id": "aidar", "name": "Айдар"},
     {"id": "baya", "name": "Байя"},
@@ -40,7 +42,7 @@ def _speech_inputs(text: str) -> list[dict[str, str]]:
         _LIST_MARKER.sub("", line) for line in lines
         if not _DECORATIVE_LINE.fullmatch(line.strip())
     )
-    chunks = textwrap.wrap(text, width=500, break_long_words=False, break_on_hyphens=False)
+    chunks = textwrap.wrap(expand_centuries(text), width=500, break_long_words=False, break_on_hyphens=False)
     if any(len(chunk) > 500 for chunk in chunks):
         raise ValueError("Слово длиннее 500 символов: проверь пробелы в тексте")
     normalized = " ".join(chunks)

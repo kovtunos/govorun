@@ -28,6 +28,12 @@ The reader follows your system theme by default. At the bottom of the library si
 - Open **Словари произношения** (Pronunciation dictionaries) to set how text is spoken. For example, `т. д.` can be read as `так далее`. A stress correction for a single occurrence takes priority over a shared replacement, which in turn takes priority over a shared stress rule.
 - You can export shared stress rules and replacements as JSON and import them on another computer. Dictionary exports do not include articles or reading positions.
 
+### Cleaning up an article
+
+In the editor, click **Очистить текст** (Clean text) to remove footnotes, source listings and website markup. Cleanup runs locally and only when requested. It keeps link labels in running text, leaves ambiguous numbers alone, and does not correct spelling. Recognizable Roman centuries are pronounced in Russian without changing the numerals in the editor.
+
+When a cleanup revision exists, open the arrow next to **Очистить текст**. Choose **Посмотреть, что удалено** to see each removal in context, or **Вернуть текст до очистки** to restore the previous text. Govorun keeps one pre-cleanup revision per article, including after a restart. Cleaning an already clean article does not replace it. If restoring would discard later text edits, Govorun asks first.
+
 ## Data and backups
 
 By default, the SQLite database and speech model are stored in `$XDG_DATA_HOME/govorun`, or in `~/.local/share/govorun` if `XDG_DATA_HOME` is unset. Set `GOVORUN_DATA_DIR` to change the data directory, or `GOVORUN_MODEL` to specify a different model file. For a systemd installation, set the service environment variables with `systemctl --user edit govorun.service`.

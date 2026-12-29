@@ -5,6 +5,7 @@ import type { Article, ArticleSummary, Sentence, Settings, Token, Voice } from '
 import { usePlayer } from './usePlayer'
 import AppIcon from './components/AppIcon.vue'
 import ThemePicker from './components/ThemePicker.vue'
+import CleanupHistory from './components/CleanupHistory.vue'
 import ModalShell from './components/ModalShell.vue'
 import DictionaryPanel from './components/DictionaryPanel.vue'
 import PronunciationDialog from './components/PronunciationDialog.vue'
@@ -31,6 +32,10 @@ const following = ref(true)
 const sidebarOpen = ref(false)
 const dictionaryOpen = ref(false)
 const deleting = ref(false)
+type UndoPrompt = { id: number; revision: number; snapshot: string }
+const undoPrompt = ref<UndoPrompt | null>(null)
+type CleanupChange = { before: string; removed: string; after: string }
+const cleanupChanges = ref<CleanupChange[] | null>(null)
 const correction = ref<{ token: Token; articleId: number } | null>(null)
 const correctionBusy = ref(false)
 const reader = ref<HTMLElement>()
@@ -142,6 +147,8 @@ watch(query, () => {
 
 function setArticle(value: Article | null) {
   articleRefreshGeneration += 1
+  undoPrompt.value = null
+  cleanupChanges.value = null
   article.value = value
   draftText.value = value?.text || ''
   draftTitle.value = value?.title || ''
@@ -162,7 +169,7 @@ async function recoverRevision(id: number) {
   const previousTextVersion = textVersion
   const previousTitleVersion = titleVersion
   const latest = await request<Article>(`/articles/${id}`)
-  if (article.value?.id !== id) return
+  if (disposed || article.value?.id !== id) return
   article.value = latest
   if (!textWasDirty && textVersion === previousTextVersion) draftText.value = latest.text
   if (!titleWasDirty && titleVersion === previousTitleVersion) draftTitle.value = latest.title
@@ -270,6 +277,58 @@ async function flushCurrent() {
   if (positionFailed && article.value) await persistPosition(currentIndex.value)
 }
 
+async function cleanupAction(action: 'clean' | 'undo' | 'changes', confirmation?: UndoPrompt) {
+  const id = article.value?.id
+  if (id === undefined || busy.value || saveFailed.value || (confirmation && confirmation.id !== id)) return
+  const snapshot = confirmation?.snapshot ?? article.value?.cleanup_revision
+  if (action === 'undo' && !snapshot) return
+  const isCurrent = () => !disposed && article.value?.id === id
+  busy.value = true
+  stopReading()
+  error.value = ''
+  try {
+    await flushCurrent()
+    if (!isCurrent()) return
+    const path = `/articles/${id}/cleanup`
+    if (action === 'changes') {
+      const result = await request<{ changes: CleanupChange[] }>(`${path}/changes`)
+      if (isCurrent()) cleanupChanges.value = result.changes
+      return
+    }
+    const revision = confirmation?.revision ?? article.value!.revision
+    const undo = action === 'undo'
+    try {
+      const result = await serialize(() => request<Article>(undo ? `${path}/undo` : path, {
+        method: 'POST', body: JSON.stringify(undo ? { revision, snapshot, confirm: !!confirmation } : { revision }),
+      }))
+      if (!isCurrent()) return
+      setArticle(result)
+      scheduleLibraryRefresh()
+    } catch (cause) {
+      if (isCurrent() && undo && snapshot && !confirmation && cause instanceof ApiError && cause.status === 412) {
+        undoPrompt.value = { id, revision, snapshot }
+        return
+      }
+      throw cause
+    }
+  } catch (cause) {
+    if (!isCurrent()) return
+    error.value = errorMessage(cause)
+    if (cause instanceof ApiError && ((action !== 'changes' && cause.status === 409) || cause.status === 404)) {
+      undoPrompt.value = null
+      if (cause.status === 409) error.value = 'Статья изменилась в другом окне. Проверьте текст перед повторной попыткой.'
+      try {
+        await recoverRevision(id)
+        scheduleLibraryRefresh()
+      } catch (refreshError) {
+        if (isCurrent()) error.value = errorMessage(refreshError)
+      }
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
 async function openArticle(id: number) {
   if (busy.value || (article.value?.id === id && !loading.value)) {
     sidebarOpen.value = false
@@ -319,6 +378,7 @@ async function createArticle() {
 
 async function changeMode(next: 'read' | 'edit', focusTitle = false) {
   if (!article.value || busy.value) return
+  const enteringEditor = next === 'edit' && mode.value !== 'edit'
   stopReading()
   if (next === 'read') {
     busy.value = true
@@ -332,8 +392,18 @@ async function changeMode(next: 'read' | 'edit', focusTitle = false) {
     }
   } else mode.value = 'edit'
   await nextTick()
-  if (next === 'edit') (focusTitle ? titleEditor.value : textEditor.value)?.focus()
-  else if (following.value) scrollToCurrent(false)
+  if (next === 'edit') {
+    if (focusTitle) titleEditor.value?.focus()
+    else if (textEditor.value) {
+      const editor = textEditor.value
+      if (enteringEditor) editor.setSelectionRange(0, 0)
+      editor.focus({ preventScroll: true })
+      if (enteringEditor) {
+        editor.scrollTop = 0
+        if (reader.value) reader.value.scrollTop = 0
+      }
+    }
+  } else if (following.value) scrollToCurrent(false)
 }
 
 async function startAt(index: number) {
@@ -529,6 +599,7 @@ async function refreshCurrentArticle() {
     const result = await request<Article>(`/articles/${id}`)
     if (generation === articleRefreshGeneration && article.value?.id === id && result.revision >= article.value.revision && !dirty.value) {
       article.value = result
+      draftText.value = result.text
       draftTitle.value = result.title
       currentIndex.value = result.position
     }
@@ -689,7 +760,13 @@ onBeforeUnmount(() => {
           </template>
           <template v-else><h1 class="article-title">{{ article.title }}</h1><div class="article-meta"><span>{{ sentenceCount }} предложений</span><span class="meta-separator">/</span><span>Ваш текст. Ваш темп.</span></div></template>
           <div class="article-toolbar">
-            <div class="mode-tabs" aria-label="Режим статьи"><button :class="{ active: mode === 'read' }" :aria-pressed="mode === 'read'" :disabled="busy" @click="changeMode('read')"><AppIcon name="book" :size="16" />Читать</button><button :class="{ active: mode === 'edit' }" :aria-pressed="mode === 'edit'" :disabled="busy" @click="changeMode('edit')"><AppIcon name="edit" :size="16" />Править</button></div>
+            <div class="toolbar-tools">
+              <div class="mode-tabs" aria-label="Режим статьи"><button :class="{ active: mode === 'read' }" :aria-pressed="mode === 'read'" :disabled="busy" @click="changeMode('read')"><AppIcon name="book" :size="16" />Читать</button><button :class="{ active: mode === 'edit' }" :aria-pressed="mode === 'edit'" :disabled="busy" @click="changeMode('edit')"><AppIcon name="edit" :size="16" />Править</button></div>
+              <div v-if="mode === 'edit'" class="cleanup-tool">
+                <button class="cleanup-command" :disabled="busy || saveFailed || !draftText" @click="cleanupAction('clean')"><AppIcon name="broom" :size="16" />Очистить текст</button>
+                <CleanupHistory v-if="article.cleanup_revision" :key="article.cleanup_revision" :date="article.cleanup_at" :disabled="busy || saveFailed" @changes="cleanupAction('changes')" @undo="cleanupAction('undo')" />
+              </div>
+            </div>
             <button v-if="mode === 'read'" class="text-button pronunciation-toggle" :class="{ 'is-active': pronunciationMode }" :aria-pressed="pronunciationMode" :disabled="busy" @click="pronunciationMode = !pronunciationMode"><span class="accent-letter" aria-hidden="true">а́</span>{{ pronunciationMode ? 'Выберите слово' : 'Произношение' }}</button>
             <span v-else class="edit-hint">Сохраняется автоматически</span>
           </div>
@@ -717,6 +794,26 @@ onBeforeUnmount(() => {
     </div>
     <PronunciationDialog v-if="correction" :key="`${correction.articleId}:${correction.token.start}`" :token="correction.token" :busy="correctionBusy" :previewing="previewing" :error="error" @close="closeCorrection" @save="saveCorrection" @clear="clearCorrection" @preview="previewWord" @stop-preview="stopReading" />
     <DictionaryPanel v-if="dictionaryOpen" :previewing="previewing" :audio-error="error" @close="closeDictionary" @changed="refreshCurrentArticle" @preview="previewWord" @stop-preview="stopReading" />
+    <ModalShell v-if="cleanupChanges" title="Изменения при очистке" wide @close="cleanupChanges = null">
+      <div class="modal-body">
+        <ol class="cleanup-list">
+          <li v-for="(change, i) in cleanupChanges" :key="i">
+            <template v-if="change.removed.length <= 160">{{ change.before }}<del>{{ change.removed }}</del>{{ change.after }}</template>
+            <details v-else><summary>{{ change.before }}<del>{{ change.removed.slice(0, 100) }}…</del>{{ change.after }}</summary><del>{{ change.removed }}</del></details>
+          </li>
+        </ol>
+      </div>
+    </ModalShell>
+    <ModalShell v-if="undoPrompt" title="Вернуть текст до очистки?" :busy="busy" @close="undoPrompt = null">
+      <div class="modal-body">
+        <p>После очистки текст менялся. Если вернуть прежний текст, последующие правки будут потеряны.</p>
+        <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+        <div class="button-row delete-actions">
+          <button class="button" autofocus :disabled="busy" @click="undoPrompt = null">Оставить как есть</button>
+          <button class="button destructive" :disabled="busy" @click="cleanupAction('undo', undoPrompt)">Вернуть текст до очистки</button>
+        </div>
+      </div>
+    </ModalShell>
     <ModalShell v-if="deleting" title="Удалить текст?" :busy="busy" @close="deleting = false">
       <div class="modal-body">
         <p class="delete-title">{{ article?.title }}</p>

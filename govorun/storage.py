@@ -2,10 +2,12 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 import os
 from pathlib import Path
 import sqlite3
 
+from .cleanup import clean_text
 from .segmentation import edited_position, pronunciation_key, remap_corrections, segment, validate_stress, word_at
 
 
@@ -46,6 +48,13 @@ def initialize(database: Path) -> None:
                 revision INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS cleanup_revisions (
+                article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+                original TEXT NOT NULL,
+                cleaned_digest BLOB NOT NULL,
+                snapshot TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+                cleaned_at TEXT
+            );
             CREATE TABLE IF NOT EXISTS settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 voice TEXT NOT NULL DEFAULT 'xenia',
@@ -72,6 +81,8 @@ def initialize(database: Path) -> None:
             );
             CREATE INDEX IF NOT EXISTS articles_updated ON articles(updated_at DESC);
         """)
+        if not any(row["name"] == "cleaned_at" for row in connection.execute("PRAGMA table_info(cleanup_revisions)")):
+            connection.execute("ALTER TABLE cleanup_revisions ADD COLUMN cleaned_at TEXT")
         connection.commit()
     finally:
         connection.close()
@@ -142,7 +153,12 @@ def get_article(connection: sqlite3.Connection, article_id: int) -> dict:
             "SELECT start, end, stressed FROM corrections WHERE article_id = ?", (article_id,)
         )}
         dictionary = dict(connection.execute("SELECT word, stressed FROM dictionary"))
+        snapshot = connection.execute(
+            "SELECT snapshot, cleaned_at FROM cleanup_revisions WHERE article_id = ?", (article_id,)
+        ).fetchone()
         return {"id": row["id"], "title": row["title"], "text": row["text"],
+                "cleanup_revision": snapshot["snapshot"] if snapshot else None,
+                "cleanup_at": snapshot["cleaned_at"] if snapshot else None,
                 "position": row["position"], "revision": row["revision"],
                 "sentences": segment(row["text"], local, dictionary)}
     finally:
@@ -164,32 +180,88 @@ def update_article(connection: sqlite3.Connection, article_id: int, revision: in
     with transaction(connection):
         row = article_row(connection, article_id)
         check_revision(row, revision)
-        text = changes.get("text", row["text"])
-        title, manual = row["title"], row["manual_title"]
-        if "title" in changes:
-            manual = int(bool(changes["title"].strip()))
-            title = changes["title"].strip() if manual else automatic_title(text)
-        elif not manual:
-            title = automatic_title(text)
-        text_changed = text != row["text"]
-        if text_changed or title != row["title"] or manual != row["manual_title"]:
-            position = edited_position(row["text"], text, row["position"]) if text_changed else row["position"]
-            if text_changed:
-                corrections = [dict(item) for item in connection.execute(
-                    "SELECT start, end, stressed FROM corrections WHERE article_id = ?", (article_id,)
-                )]
-                remapped = remap_corrections(row["text"], text, corrections)
-                connection.execute("DELETE FROM corrections WHERE article_id = ?", (article_id,))
-                connection.executemany(
-                    "INSERT INTO corrections (article_id, start, end, stressed) VALUES (?, ?, ?, ?)",
-                    [(article_id, item["start"], item["end"], item["stressed"]) for item in remapped],
-                )
-            connection.execute(
-                "UPDATE articles SET text = ?, title = ?, manual_title = ?, position = ?, sentence_count = ?, "
-                "revision = revision + 1, updated_at = ? WHERE id = ?",
-                (text, title, manual, position, len(segment(text)), timestamp(), article_id),
-            )
+        _apply_edit(connection, row, changes)
         return get_article(connection, article_id)
+
+
+def _apply_edit(connection: sqlite3.Connection, row: sqlite3.Row, changes: dict) -> None:
+    article_id = row["id"]
+    text = changes.get("text", row["text"])
+    title, manual = row["title"], row["manual_title"]
+    if "title" in changes:
+        manual = int(bool(changes["title"].strip()))
+        title = changes["title"].strip() if manual else automatic_title(text)
+    elif not manual:
+        title = automatic_title(text)
+    text_changed = text != row["text"]
+    if not text_changed and title == row["title"] and manual == row["manual_title"]:
+        return
+    position, count = row["position"], row["sentence_count"]
+    if text_changed:
+        position = edited_position(row["text"], text, position)
+        count = len(segment(text))
+        corrections = [dict(item) for item in connection.execute(
+            "SELECT start, end, stressed FROM corrections WHERE article_id = ?", (article_id,)
+        )]
+        if corrections:
+            remapped = remap_corrections(row["text"], text, corrections)
+            connection.execute("DELETE FROM corrections WHERE article_id = ?", (article_id,))
+            connection.executemany(
+                "INSERT INTO corrections (article_id, start, end, stressed) VALUES (?, ?, ?, ?)",
+                [(article_id, item["start"], item["end"], item["stressed"]) for item in remapped],
+            )
+    connection.execute(
+        "UPDATE articles SET text = ?, title = ?, manual_title = ?, position = ?, sentence_count = ?, "
+        "revision = revision + 1, updated_at = ? WHERE id = ?",
+        (text, title, manual, position, count, timestamp(), article_id),
+    )
+
+
+def clean_article(connection: sqlite3.Connection, article_id: int, revision: int) -> dict:
+    with transaction(connection):
+        row = article_row(connection, article_id)
+        check_revision(row, revision)
+        cleaned = clean_text(row["text"])
+        if cleaned != row["text"]:
+            connection.execute(
+                "INSERT OR REPLACE INTO cleanup_revisions (article_id, original, cleaned_digest, cleaned_at) VALUES (?, ?, ?, ?)",
+                (article_id, row["text"], sha256(cleaned.encode()).digest(), timestamp()),
+            )
+            _apply_edit(connection, row, {"text": cleaned})
+        return get_article(connection, article_id)
+
+
+def _cleanup_revision(connection: sqlite3.Connection, article_id: int) -> sqlite3.Row:
+    snapshot = connection.execute(
+        "SELECT original, cleaned_digest, snapshot FROM cleanup_revisions WHERE article_id = ?", (article_id,)
+    ).fetchone()
+    if snapshot is None:
+        raise StorageError(404, "Нет сохранённой ревизии очистки.")
+    return snapshot
+
+
+def undo_cleanup(connection: sqlite3.Connection, article_id: int, revision: int, snapshot_id: str, confirm: bool) -> dict:
+    with transaction(connection):
+        row = article_row(connection, article_id)
+        check_revision(row, revision)
+        snapshot = _cleanup_revision(connection, article_id)
+        if snapshot["snapshot"] != snapshot_id:
+            raise StorageError(409, "Сохранённая ревизия очистки изменилась.")
+        if not confirm and sha256(row["text"].encode()).digest() != snapshot["cleaned_digest"]:
+            raise StorageError(412, "После очистки текст менялся.")
+        _apply_edit(connection, row, {"text": snapshot["original"]})
+        connection.execute("DELETE FROM cleanup_revisions WHERE article_id = ?", (article_id,))
+        return get_article(connection, article_id)
+
+
+def cleanup_changes(connection: sqlite3.Connection, article_id: int) -> dict:
+    snapshot = _cleanup_revision(connection, article_id)
+    original = snapshot["original"]
+    changes = []
+    cleaned = clean_text(original, changes=changes)
+    if sha256(cleaned.encode()).digest() != snapshot["cleaned_digest"]:
+        raise StorageError(409, "Правила очистки изменились. Исходная ревизия доступна для отмены.")
+    return {"changes": changes}
 
 
 def delete_article(connection: sqlite3.Connection, article_id: int) -> None:

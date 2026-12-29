@@ -32,6 +32,8 @@ export interface Article {
   text: string
   position: number
   revision: number
+  cleanup_revision: string | null
+  cleanup_at: string | null
   sentences: Sentence[]
 }
 

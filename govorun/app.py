@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -69,8 +69,16 @@ class ArticleCreate(Input):
     title: str = ""
 
 
-class ArticleUpdate(Input):
+class ArticleVersion(Input):
     revision: Annotated[StrictInt, Field(ge=1)]
+
+
+class CleanupUndo(ArticleVersion):
+    snapshot: str
+    confirm: StrictBool = False
+
+
+class ArticleUpdate(ArticleVersion):
     text: str = ""
     title: str = ""
 
@@ -201,6 +209,18 @@ def create_app(data_dir: Path | str | None = None, frontend_dir: Path | str | No
     def update(article_id: int, body: ArticleUpdate, db: sqlite3.Connection = Depends(get_db)):
         changes = body.model_dump(exclude_unset=True, exclude={"revision"})
         return storage.update_article(db, article_id, body.revision, changes)
+
+    @application.post("/api/articles/{article_id}/cleanup")
+    def clean(article_id: int, body: ArticleVersion, db: sqlite3.Connection = Depends(get_db)):
+        return storage.clean_article(db, article_id, body.revision)
+
+    @application.post("/api/articles/{article_id}/cleanup/undo")
+    def undo_clean(article_id: int, body: CleanupUndo, db: sqlite3.Connection = Depends(get_db)):
+        return storage.undo_cleanup(db, article_id, body.revision, body.snapshot, body.confirm)
+
+    @application.get("/api/articles/{article_id}/cleanup/changes")
+    def clean_changes(article_id: int, db: sqlite3.Connection = Depends(get_db)):
+        return storage.cleanup_changes(db, article_id)
 
     @application.delete("/api/articles/{article_id}", status_code=204)
     def delete(article_id: int, db: sqlite3.Connection = Depends(get_db)):
