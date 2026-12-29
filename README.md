@@ -50,7 +50,7 @@ For frontend development with hot reload, start the backend manually and run `np
 
 ## License
 
-Govorun’s code, documentation, and [logo](frontend/public/favicon.svg) are covered by the [MIT License](LICENSE). The Silero model weights have a separate license.
+Govorun’s code, documentation, and [logo](logo.svg) are covered by the [MIT License](LICENSE). The Silero model weights have a separate license.
 
 ### Speech model
 
