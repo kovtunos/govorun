@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "govorun"
+version = "0.1.0"
+description = "Local Russian article reader with offline Silero speech"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.30,<1",
+  "razdel>=0.5,<1",
+  "torch>=2.5,<3",
+  "numpy>=1.26,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx2>=2.16.0",
+    "pytest>=8,<10",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
