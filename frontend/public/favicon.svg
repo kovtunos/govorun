@@ -14,7 +14,6 @@
       <stop stop-color="#ff5c38"/><stop offset="1" stop-color="#ee3a2b"/>
     </linearGradient>
   </defs>
-  <path fill="white" d="M0 -10H474V464H0Z"/>
   <g stroke="#29252b" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round">
     <circle cx="285" cy="240.5" r="175" fill="url(#rim)"/>
     <circle cx="285" cy="240.5" r="160.5" fill="#fc1886"/>

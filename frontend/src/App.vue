@@ -4,6 +4,7 @@ import { ApiError, errorMessage, request } from './api'
 import type { Article, ArticleSummary, Sentence, Settings, Token, Voice } from './types'
 import { usePlayer } from './usePlayer'
 import AppIcon from './components/AppIcon.vue'
+import ThemePicker from './components/ThemePicker.vue'
 import ModalShell from './components/ModalShell.vue'
 import DictionaryPanel from './components/DictionaryPanel.vue'
 import PronunciationDialog from './components/PronunciationDialog.vue'
@@ -665,7 +666,10 @@ onBeforeUnmount(() => {
         </button>
         <p v-if="!libraryLoading && !articles.length" class="library-empty">{{ query ? 'По этому запросу ничего нет. Попробуйте другое слово.' : 'Здесь будут ваши статьи и черновики.' }}</p>
       </nav>
-      <div class="sidebar-bottom"><button class="dictionary-link" :disabled="busy || loading" @click="openDictionary"><AppIcon name="book" :size="19" /><span>Словари произношения</span><AppIcon name="arrow" :size="16" /></button></div>
+      <div class="sidebar-bottom">
+        <button class="dictionary-link" :disabled="busy || loading" @click="openDictionary"><AppIcon name="book" :size="19" /><span>Словари произношения</span><AppIcon name="arrow" :size="16" /></button>
+        <ThemePicker />
+      </div>
     </aside>
 
     <div class="main-workspace" :inert="sidebarOpen">

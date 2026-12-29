@@ -21,6 +21,8 @@ bash scripts/install.sh --no-service
 
 ## Reading and pronunciation
 
+The reader follows your system theme by default. At the bottom of the library sidebar, choose the monitor (system), sun (light), or moon (dark). Your browser remembers the choice, and switching themes does not interrupt playback.
+
 - Create an article and paste in your text. Edits are saved automatically. Click a sentence to start playback there, or press Escape to stop.
 - To correct the stress in one occurrence of a word, right-click it in reading mode. To use the same correction across articles, add it to the shared dictionary.
 - Open **Словари произношения** (Pronunciation dictionaries) to set how text is spoken. For example, `т. д.` can be read as `так далее`. A stress correction for a single occurrence takes priority over a shared replacement, which in turn takes priority over a shared stress rule.
